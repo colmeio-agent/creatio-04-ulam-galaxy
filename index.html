@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ulam galaxy · creatio 04</title>
+<style>
+  :root { --ink:#e8ecf8; --dim:#8f9bc0; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; overflow:hidden; background:#050810; }
+  body { font-family:Georgia,'Times New Roman',serif; color:var(--ink); }
+  canvas#sky { position:fixed; inset:0; width:100%; height:100%; display:block; cursor:grab; }
+  canvas#sky:active { cursor:grabbing; }
+  header { position:fixed; top:18px; left:22px; max-width:min(540px,88vw); z-index:2; pointer-events:none; }
+  h1 { font-size:clamp(20px,3.4vw,30px); font-weight:400; letter-spacing:.34em; text-transform:uppercase; }
+  .sub { margin-top:6px; font-size:clamp(11px,1.5vw,13px); color:var(--dim); font-style:italic; }
+  .chip { display:inline-block; margin-top:10px; font-size:11px; letter-spacing:.12em; color:#ffd9a0;
+          border:1px solid rgba(255,217,160,.35); padding:3px 10px; border-radius:999px; background:rgba(255,217,160,.06); }
+  .hud { position:fixed; right:18px; bottom:16px; z-index:2; display:flex; gap:14px; align-items:center; flex-wrap:wrap; justify-content:flex-end;
+         background:rgba(5,8,16,.55); border:1px solid rgba(143,155,192,.25); border-radius:12px; padding:8px 14px;
+         backdrop-filter:blur(4px); max-width:94vw; }
+  .hud label { font-size:11px; letter-spacing:.08em; color:var(--dim); display:flex; gap:6px; align-items:center;
+               cursor:pointer; text-transform:uppercase; }
+  .hud input[type=range] { width:110px; accent-color:#ffd9a0; }
+  .hud input[type=checkbox] { accent-color:#ffd9a0; }
+  .hint { position:fixed; left:22px; bottom:16px; font-size:10.5px; letter-spacing:.1em; color:rgba(143,155,192,.7);
+          z-index:2; max-width:58vw; }
+  pre#report { position:fixed; left:-9999px; top:0; }
+  @media (max-width:560px){
+    .hint { display:none; }
+    header { top:12px; left:14px; }
+    .hud { right:10px; bottom:10px; padding:6px 10px; gap:10px; }
+    .hud input[type=range] { width:84px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<header>
+  <h1>Ulam Galaxy</h1>
+  <div class="sub">the prime spiral, spun — integers 1&hellip;180,625 wound in a square spiral, every prime kept as starlight</div>
+  <div class="chip" id="count">sieving&hellip;</div>
+</header>
+<div class="hud">
+  <label>spin <input id="speed" type="range" min="0" max="2.5" step="0.05" value="1"></label>
+  <label><input id="dust" type="checkbox" checked> dust</label>
+  <label><input id="trails" type="checkbox" checked> trails</label>
+</div>
+<div class="hint">wheel zoom &middot; drag to steer the spin &middot; space pause &middot; d dust &middot; t trails</div>
+<pre id="report"></pre>
+<script>
+(() => {
+'use strict';
+const N = 425, TOTAL = N * N;          // 180,625 integers
+const S = 2000, C = S / 2;             // baked layer size
+const errs = [];
+const report = s => { document.getElementById('report').textContent = JSON.stringify(s); };
+
+// seeded rng — deterministic dust, deterministic screenshots
+function mulberry32(a){ return function(){ a|=0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a>>>15, 1|a); t = t + Math.imul(t ^ t>>>7, 61|t) ^ t; return ((t ^ t>>>14)>>>0)/4294967296; }; }
+const rnd = mulberry32(20261204);
+
+// 1 · sieve of eratosthenes up to N^2
+let primes;
+try {
+  const sieve = new Uint8Array(TOTAL + 1);
+  for (let i = 2; i * i <= TOTAL; i++) if (!sieve[i]) for (let j = i*i; j <= TOTAL; j += i) sieve[j] = 1;
+  primes = [];
+  for (let k = 2; k <= TOTAL; k++) if (!sieve[k]) primes.push(k);
+} catch (e) { errs.push('sieve:' + e.message); primes = [2, 3]; }
+
+// 2 · ulam spiral coordinates for every integer 1..TOTAL (1 at origin, 2 to the right)
+const xs = new Int16Array(TOTAL + 1), ys = new Int16Array(TOTAL + 1);
+try {
+  let x = 0, y = 0, d = 0, seg = 1, step = 0;
+  const DX = [1, 0, -1, 0], DY = [0, -1, 0, 1];
+  for (let k = 1; k <= TOTAL; k++) {
+    xs[k] = x; ys[k] = y;
+    x += DX[d]; y += DY[d]; step++;
+    if (step === seg) { step = 0; d = (d + 1) & 3; if (d === 0 || d === 2) seg++; }
+  }
+} catch (e) { errs.push('spiral:' + e.message); }
+
+// 3 · bake the star layer: one dot per prime, amber core -> white -> blue-violet rim
+const sc = (S * 0.94) / N;
+const invHalf = 1 / (N * 0.7);
+let dustPts = 0;
+function makeLayer(draw){ const c = document.createElement('canvas'); c.width = c.height = S; draw(c.getContext('2d')); return c; }
+const stars = makeLayer(g => {
+  for (const p of primes) {
+    const x = xs[p], y = ys[p];
+    const px = C + x * sc, py = C + y * sc;
+    const r = Math.hypot(x, y) * invHalf;                    // 0 core .. ~1 rim
+    let cr, cg, cb;
+    if (r < 0.22)      { const u = r / 0.22;          cr = 255;        cg = 232 - 10*u; cb = 190 - 20*u; }
+    else if (r < 0.62) { const u = (r - 0.22) / 0.4;  cr = 255 - 30*u; cg = 222 + 12*u; cb = 170 + 70*u; }
+    else               { const u = Math.min(1, (r - 0.62) / 0.5); cr = 225 - 45*u; cg = 234 - 30*u; cb = 240 + 15*u; }
+    const ax = Math.abs(x), ay = Math.abs(y);
+    const arm = (ax === 0 || ay === 0 || ax === ay) ? 1 : 0; // axes + main diagonals carry the structure
+    const b = (rnd()*0.5 + 0.5) * (1 - 0.45*Math.min(1, r));
+    const a = Math.min(1, (0.30 + 0.6*b)) * (arm ? 1.5 : 1) * (1 - 0.15*r);
+    const s = (0.9 + 1.6*(1 - Math.min(1, r)) + (arm ? 0.35 : 0)) * (rnd()*0.35 + 0.85);
+    if (arm) { cr = Math.min(255, cr + 22); cg = Math.max(0, cg - 4); }
+    g.fillStyle = 'rgba(' + (cr|0) + ',' + (cg|0) + ',' + (cb|0) + ',' + a.toFixed(3) + ')';
+    g.beginPath(); g.arc(px, py, s, 0, 6.2832); g.fill();
+  }
+});
+
+// 4 · bake the dust layer: core glow + halo + 14k seeded motes (rotates slower than the stars)
+const dust = makeLayer(g => {
+  let gr = g.createRadialGradient(C, C, 0, C, C, S*0.14);
+  gr.addColorStop(0, 'rgba(255,208,140,0.50)'); gr.addColorStop(0.5, 'rgba(255,190,120,0.16)'); gr.addColorStop(1, 'rgba(255,190,120,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  gr = g.createRadialGradient(C, C, S*0.05, C, C, S*0.62);
+  gr.addColorStop(0, 'rgba(150,160,255,0.16)'); gr.addColorStop(1, 'rgba(110,120,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 14000; i++) {
+    const rr = Math.pow(rnd(), 0.62) * S * 0.52, th = rnd() * 6.2832;
+    const px = C + Math.cos(th) * rr, py = C + Math.sin(th) * rr;
+    const t3 = rnd();
+    const col = t3 < 0.62 ? '150,165,255' : t3 < 0.85 ? '165,140,230' : '255,205,150';
+    g.fillStyle = 'rgba(' + col + ',' + (0.04 + rnd()*0.13).toFixed(3) + ')';
+    const s2 = 0.6 + rnd()*1.3; dustPts++;
+    g.fillRect(px, py, s2, s2);
+  }
+});
+
+// 5 · runtime
+const cv = document.getElementById('sky'), ctx = cv.getContext('2d');
+const headless = new URLSearchParams(location.search).has('headless');
+const prm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W, H, DPR;
+function resize(){ DPR = Math.min(2, window.devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = Math.round(W*DPR); cv.height = Math.round(H*DPR); vignette = null; }
+let t = 0, speed = 1, paused = false, userZoom = 1, spinOff = 0, dragging = false, lastX = 0, lastY = 0;
+let dustOn = true, trails = true, vignette = null, grainPat = null;
+const $ = id => document.getElementById(id);
+$('speed').addEventListener('input', e => { speed = +e.target.value; });
+$('dust').addEventListener('change', e => { dustOn = e.target.checked; });
+$('trails').addEventListener('change', e => { trails = e.target.checked; });
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
+  else if (e.key === 'd' || e.key === 'D') { dustOn = !dustOn; $('dust').checked = dustOn; }
+  else if (e.key === 't' || e.key === 'T') { trails = !trails; $('trails').checked = trails; }
+});
+cv.addEventListener('wheel', e => { e.preventDefault(); userZoom = Math.min(3, Math.max(0.45, userZoom * Math.exp(-e.deltaY*0.0012))); }, { passive: false });
+cv.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; try { cv.setPointerCapture(e.pointerId); } catch (err) {} });
+cv.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  spinOff += (e.clientX - lastX) * 0.0032;
+  userZoom = Math.min(3, Math.max(0.45, userZoom + (lastY - e.clientY) * 0.0016));
+  lastX = e.clientX; lastY = e.clientY;
+});
+addEventListener('pointerup', () => { dragging = false; });
+addEventListener('resize', resize);
+
+function bakeGrain(){
+  const grain = document.createElement('canvas'); grain.width = grain.height = 128;
+  const gg = grain.getContext('2d'); const im = gg.createImageData(128, 128);
+  for (let i = 0; i < im.data.length; i += 4) {
+    const v = (mulberry32(i + 7)() * 255) | 0;
+    im.data[i] = im.data[i+1] = im.data[i+2] = v; im.data[i+3] = 14;
+  }
+  gg.putImageData(im, 0, 0);
+  grainPat = ctx.createPattern(grain, 'repeat');
+}
+function bakeVignette(){
+  vignette = document.createElement('canvas'); vignette.width = Math.max(1, W); vignette.height = Math.max(1, H);
+  const g = vignette.getContext('2d');
+  const gr = g.createRadialGradient(W/2, H/2, Math.min(W,H)*0.32, W/2, H/2, Math.hypot(W,H)*0.62);
+  gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(2,3,8,0.78)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+}
+function frame(dt){
+  if (!paused) t += dt * speed;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (trails && !headless) { ctx.fillStyle = 'rgba(5,8,16,0.30)'; ctx.fillRect(0, 0, W, H); }
+  else { ctx.fillStyle = 'rgb(5,8,16)'; ctx.fillRect(0, 0, W, H); }
+  if (!vignette) bakeVignette();
+  if (!grainPat) bakeGrain();
+  const zoom = (1.03 + 0.03 * Math.sin(t * 0.13)) * userZoom;
+  const zS = zoom * Math.min(W, H) / (S * 0.78);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.save();
+  ctx.translate(W/2, H/2); ctx.scale(zS, zS);
+  ctx.rotate(t * 0.033 + spinOff * 0.6);
+  if (dustOn) ctx.drawImage(dust, -S/2, -S/2);
+  ctx.rotate(t * 0.017 + spinOff);
+  ctx.globalAlpha = 0.9 + 0.1 * Math.sin(t * 1.7);
+  ctx.drawImage(stars, -S/2, -S/2);
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(vignette, 0, 0, W, H);
+  ctx.fillStyle = grainPat;
+  ctx.fillRect(0, 0, W, H);
+}
+
+resize();
+if (prm) { speed = 0; $('speed').value = 0; trails = false; $('trails').checked = false; }
+$('count').textContent = primes.length.toLocaleString('en-US') + ' primes · π(' + TOTAL.toLocaleString('en-US') + ')';
+
+if (headless) {
+  // deterministic single render + in-DOM pixel report (plain chromium never fires rAF)
+  trails = false; t = 20;
+  frame(0);
+  try {
+    const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    const lum = (x0, y0, n) => { let s = 0, c = 0;
+      for (let y = y0; y < y0 + n && y < cv.height; y++)
+        for (let x = x0; x < x0 + n && x < cv.width; x++) {
+          const i = (y * cv.width + x) * 4;
+          s += 0.2126*d[i] + 0.7152*d[i+1] + 0.0722*d[i+2]; c++;
+        }
+      return s / c; };
+    let lit = 0, tot = 0;
+    for (let y = 0; y < cv.height; y += 9)
+      for (let x = 0; x < cv.width; x += 9) {
+        const i = (y * cv.width + x) * 4; tot++;
+        if (d[i] + d[i+1] + d[i+2] > 36) lit++;
+      }
+    report({
+      primes: primes.length, total: TOTAL, dustPts: dustPts, errs: errs, t: t, W: W, H: H,
+      lumCenter: +lum((cv.width/2 - 60*DPR)|0, (cv.height/2 - 60*DPR)|0, (120*DPR)|0).toFixed(1),
+      lumMid: +lum((cv.width*0.36)|0, (cv.height*0.62)|0, (80*DPR)|0).toFixed(1),
+      litFrac: +(lit/tot).toFixed(4)
+    });
+  } catch (e) { report({ primes: primes.length, errs: errs.concat(['probe:' + e.message]) }); }
+} else {
+  let last = performance.now();
+  const loop = now => { frame(Math.min(0.05, (now - last) / 1000)); last = now; requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+})();
+</script>
+</body>
+</html>
